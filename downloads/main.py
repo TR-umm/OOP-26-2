@@ -369,6 +369,7 @@ class ColorStudio(tk.Tk):
         self.previews = {}
         self.pair_candidates = []
         self.pair_index = 0
+        self.pick_geometry = None
         self.build_ui()
         self.open_demo()
 
@@ -440,6 +441,7 @@ class ColorStudio(tk.Tk):
         targets.pack(anchor="w")
         for title, value in (("글자색 선택", "foreground"), ("배경색 선택", "background")):
             tk.Radiobutton(targets, text=title, variable=self.pick_target, value=value, bg="white").pack(side="left")
+        tk.Label(controls, text="원본 이미지를 클릭해 색을 선택할 수도 있습니다.", bg="white", fg="#435B6A").pack(anchor="w")
         self.swatches = tk.Frame(controls, bg="white")
         self.swatches.pack(fill="x", pady=3)
         fields = tk.Frame(controls, bg="white")
@@ -483,8 +485,25 @@ class ColorStudio(tk.Tk):
             label = tk.Label(panel, bg="#F0F4F7", bd=0)
             label.pack(pady=(5, 0))
             self.previews[key] = label
+        self.previews["original"].config(cursor="crosshair")
+        self.previews["original"].bind("<Button-1>", self.pick_from_image)
+        self.selected_pair_frame = tk.Frame(viewer, bg="white", padx=7, pady=4)
+        self.selected_pair_frame.grid(row=2, column=0, columnspan=2, padx=3, pady=6, sticky="ew")
+        self.selected_pair_info = tk.Label(self.selected_pair_frame, bg="white", fg="#153045", anchor="w")
+        self.selected_pair_info.pack(fill="x")
+        selected_colors = tk.Frame(self.selected_pair_frame, bg="white")
+        selected_colors.pack(fill="x")
+        self.selected_pair_swatches = {}
+        for column, (key, title) in enumerate(LABELS.items()):
+            tk.Label(selected_colors, text=title, bg="white", fg="#153045").grid(row=0, column=column)
+            self.selected_pair_swatches[key] = []
+            for row in range(2):
+                swatch = tk.Label(selected_colors, width=17, height=2, relief="solid", bd=1, font=("TkDefaultFont", 9))
+                swatch.grid(row=row + 1, column=column, padx=2, pady=2, sticky="ew")
+                self.selected_pair_swatches[key].append(swatch)
+            selected_colors.columnconfigure(column, weight=1)
         self.pair_frame = tk.Frame(viewer, bg="white", padx=7, pady=4)
-        self.pair_frame.grid(row=2, column=0, columnspan=2, padx=3, pady=6, sticky="ew")
+        self.pair_frame.grid(row=3, column=0, columnspan=2, padx=3, pady=6, sticky="ew")
         heading = tk.Frame(self.pair_frame, bg="white")
         heading.pack(fill="x")
         self.pair_info = tk.Label(heading, bg="white", fg="#153045", anchor="w")
@@ -539,6 +558,9 @@ class ColorStudio(tk.Tk):
                 thumb.thumbnail((342, 214), Image.Resampling.LANCZOS)
                 frame = Image.new("RGB", (342, 214), "#F0F4F7")
                 frame.paste(thumb, ((342 - thumb.width) // 2, (214 - thumb.height) // 2))
+                if key == "original":
+                    self.pick_geometry = ((342 - thumb.width) // 2, (214 - thumb.height) // 2,
+                                          thumb.width, thumb.height, image.width, image.height)
                 self.photos[key] = ImageTk.PhotoImage(frame, master=self)
                 self.previews[key].config(image=self.photos[key])
             for widget in self.swatches.winfo_children():
@@ -568,11 +590,46 @@ class ColorStudio(tk.Tk):
         second = color_hex(parse_hex(self.entries["background"].get()))
         return first, second
 
+    def pick_from_image(self, event):
+        if self.pick_geometry is None or event.widget is not self.previews["original"]:
+            return
+        ox, oy, tw, th, sw, sh = self.pick_geometry
+        x = event.x - (event.widget.winfo_width() - 342) // 2 - ox
+        y = event.y - (event.widget.winfo_height() - 214) // 2 - oy
+        if not (0 <= x < tw and 0 <= y < th):
+            self.status.config(text="현재 클릭한 곳은 이미지 여백입니다. 원본 그림 안쪽을 클릭하세요.")
+            return
+        sx, sy = min(sw - 1, int(x * sw / tw)), min(sh - 1, int(y * sh / th))
+        color = color_hex(self.project.images["original"].getpixel((sx, sy)))
+        self.pick_color(color)
+        target = "글자색 A" if self.pick_target.get() == "foreground" else "배경색 B"
+        self.status.config(text=f"{target}: {color} · 작업 이미지 좌표 ({sx}, {sy}) · 아래 선택 색상 비교에 반영됨")
+
+    def update_selected_pair(self, foreground=None, background=None):
+        if foreground is None or background is None:
+            self.selected_pair_info.config(text="선택한 두 색 비교 · 올바른 HEX 색상을 입력한 뒤 명암비 확인을 누르세요.")
+            for group in self.selected_pair_swatches.values():
+                for swatch in group:
+                    swatch.config(text="입력 확인", bg="#EEF2F5", fg="#435B6A")
+            return
+        strip = Image.new("RGB", (2, 1))
+        strip.putdata([parse_hex(foreground), parse_hex(background)])
+        views = {"original": strip}
+        for key, simulator in self.project.simulators.items():
+            views[key] = simulator.simulate(strip, self.project.severity)
+        for key, image in views.items():
+            for index in range(2):
+                color = color_hex(image.getpixel((index, 0)))
+                ink = "#000000" if luminance(color) > 0.179 else "#FFFFFF"
+                self.selected_pair_swatches[key][index].config(text=f"{'A' if index == 0 else 'B'} · {color}", bg=color, fg=ink)
+        self.selected_pair_info.config(text=f"선택한 두 색 비교 · A: 글자색 / B: 배경색 · 강도 {self.project.severity}%")
+
     def update_contrast(self, notify=True):
         try:
             foreground, background = self.selected_colors()
             ratio = contrast_ratio(foreground, background)
             states = contrast_status(ratio)
+            self.update_selected_pair(foreground, background)
             self.text_sample.config(fg=foreground, bg=background)
             normal = "통과" if states["aa_normal"] else "미달"
             large = "통과" if states["aa_large"] else "미달"
@@ -582,6 +639,7 @@ class ColorStudio(tk.Tk):
                 self.update_notes()
             return True
         except ValueError as error:
+            self.update_selected_pair()
             self.contrast_label.config(text="색상 입력을 확인하세요.")
             if notify:
                 messagebox.showerror("색상 확인", str(error), parent=self)
