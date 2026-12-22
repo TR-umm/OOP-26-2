@@ -356,7 +356,9 @@ class ColorStudio(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("색각 접근성 비교 스튜디오")
-        self.geometry("1100x760")
+        width = min(1100, max(320, self.winfo_screenwidth() - 80))
+        height = min(800, max(240, self.winfo_screenheight() - 100))
+        self.geometry(f"{width}x{height}")
         self.configure(bg="#EDF2F5")
         self.option_add("*Font", ("TkDefaultFont", 9))
         self.project = StudioProject()
@@ -375,12 +377,47 @@ class ColorStudio(tk.Tk):
                            bg="#E0EBF0", fg="#153045", padx=9, pady=2, cursor="hand2")
         return widget
 
+    def make_scrollable_page(self):
+        frame = tk.Frame(self)
+        frame.pack(fill="both", expand=True)
+        self.viewport = tk.Canvas(frame, bg="#EDF2F5", highlightthickness=0,
+                                  xscrollincrement=24, yscrollincrement=24)
+        horizontal = tk.Scrollbar(frame, orient="horizontal", command=self.viewport.xview)
+        vertical = tk.Scrollbar(frame, orient="vertical", command=self.viewport.yview)
+        horizontal.pack(side="bottom", fill="x")
+        vertical.pack(side="right", fill="y")
+        self.viewport.pack(side="left", fill="both", expand=True)
+        self.viewport.config(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
+        self.page = tk.Frame(self.viewport, bg="#EDF2F5")
+        self.page_id = self.viewport.create_window((0, 0), window=self.page, anchor="nw")
+        self.page.bind("<Configure>", self.resize_scrollregion)
+        self.viewport.bind("<Configure>", self.resize_scrollregion)
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind(event, self.scroll_wheel)
+        return self.page
+
+    def resize_scrollregion(self, event=None):
+        self.viewport.itemconfigure(self.page_id, width=max(self.page.winfo_reqwidth(), self.viewport.winfo_width()),
+                                     height=max(self.page.winfo_reqheight(), self.viewport.winfo_height()))
+        self.viewport.config(scrollregion=self.viewport.bbox("all"))
+
+    def scroll_wheel(self, event):
+        delta = getattr(event, "delta", 0)
+        if getattr(event, "num", None) in (4, 5):
+            delta = 120 if event.num == 4 else -120
+        if delta:
+            steps = -int(delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
+            scroll = self.viewport.xview_scroll if event.state & 1 else self.viewport.yview_scroll
+            scroll(steps, "units")
+        return "break"
+
     def build_ui(self):
-        tk.Label(self, text="색을 다르게 보아도, 정보는 같게", font=("TkDefaultFont", 17, "bold"),
+        page = self.make_scrollable_page()
+        tk.Label(page, text="색을 다르게 보아도, 정보는 같게", font=("TkDefaultFont", 17, "bold"),
                  bg="#153045", fg="white", pady=9).pack(fill="x")
-        self.status = tk.Label(self, text="", anchor="w", bg="#EDF2F5", fg="#153045", padx=12, pady=4)
+        self.status = tk.Label(page, text="", anchor="w", bg="#EDF2F5", fg="#153045", padx=12, pady=4)
         self.status.pack(fill="x")
-        body = tk.Frame(self, bg="#EDF2F5")
+        body = tk.Frame(page, bg="#EDF2F5")
         body.pack(fill="both", expand=True, padx=10)
         controls = tk.Frame(body, bg="white", padx=14, pady=6)
         controls.pack(side="left", fill="y", padx=(0, 10))
@@ -471,7 +508,7 @@ class ColorStudio(tk.Tk):
         self.pair_hint = tk.Label(self.pair_frame, text="같은 A·B 색을 좌우로 비교하세요. RGB 거리는 참고 지표입니다.",
                                   bg="white", fg="#435B6A", anchor="w")
         self.pair_hint.pack(fill="x", pady=(2, 0))
-        tk.Label(self, text=NOTICE, bg="#EDF2F5", fg="#435B6A", pady=5).pack(fill="x")
+        tk.Label(page, text=NOTICE, bg="#EDF2F5", fg="#435B6A", pady=5).pack(fill="x")
 
     def open_demo(self):
         self.project.set_image(make_demo(), "내장 샘플")
